@@ -525,6 +525,7 @@ export default function VolleyballLeagueApp() {
 
   const [dateRows, setDateRows] = useState([{ id: uid(), date: "", slots: [{ id: uid(), time: "", venue: "" }] }]);
   const [roundMode, setRoundMode] = useState("single");
+  const [appendMode, setAppendMode] = useState(false);
   const [genPreview, setGenPreview] = useState(null);
   const [genError, setGenError] = useState("");
   const [printMatchId, setPrintMatchId] = useState(null);
@@ -975,7 +976,17 @@ export default function VolleyballLeagueApp() {
     const validRows = dateRows.filter((d) => d.date.trim() !== "" && d.slots.length > 0);
     if (validRows.length === 0) { setGenError("Dodaj co najmniej jeden termin z przynajmniej jednym slotem meczowym."); return; }
     const defaultVenueName = venues[0]?.name || "";
-    const rounds = generateRoundRobin(teamIds, roundMode === "double");
+    let rounds;
+    if (appendMode) {
+      // Rewanż: te same pary co w istniejących kolejkach, ale z zamienionymi gospodarzami
+      const existingRounds = [...new Set(matches.filter((m) => !m.bracket).map((m) => m.round))].sort((a, b) => Number(a) - Number(b));
+      if (existingRounds.length === 0) { setGenError("Brak istniejących kolejek, do których można dodać rewanże."); return; }
+      rounds = existingRounds.map((r) =>
+        matches.filter((m) => m.round === r && !m.bracket).map((m) => ({ home: m.awayId, away: m.homeId }))
+      );
+    } else {
+      rounds = generateRoundRobin(teamIds, roundMode === "double");
+    }
     const totalMatches = rounds.reduce((s, r) => s + r.length, 0);
     const rowsForAssign = validRows.map((r) => ({ date: r.date.trim(), slots: r.slots.map((s) => ({ time: s.time, venue: s.venue || defaultVenueName })) }));
     const { scheduled, unscheduled } = assignToDates(rounds, rowsForAssign);
@@ -993,7 +1004,13 @@ export default function VolleyballLeagueApp() {
     const generated = genPreview.scheduled.map((m) => ({
       id: uid(), round: String(m.round), date: m.date, time: m.time, venue: m.venue, homeId: m.home, awayId: m.away, sets: [],
     }));
-    saveMatches(generated);
+    if (appendMode) {
+      const offset = Math.max(0, ...matches.filter((m) => !m.bracket).map((m) => Number(m.round) || 0));
+      const shifted = generated.map((m) => ({ ...m, round: String(Number(m.round) + offset) }));
+      saveMatches([...matches, ...shifted]);
+    } else {
+      saveMatches(generated);
+    }
     setGenPreview(null);
   }
 
@@ -1978,6 +1995,12 @@ export default function VolleyballLeagueApp() {
                   Runda podwójna (mecz i rewanż)
                 </label>
               </div>
+              <label style={{ display: "flex", alignItems: "flex-start", gap: 6, fontSize: 13, cursor: "pointer", marginBottom: 14, padding: "8px 10px", background: "#fff", border: "1px solid #DFD8C8", borderRadius: 8 }}>
+                <input type="checkbox" style={{ marginTop: 2 }} checked={appendMode} onChange={(e) => { setAppendMode(e.target.checked); setGenPreview(null); }} />
+                <span>
+                  <strong>Dodaj rewanże do istniejących kolejek</strong> — zachowuje obecne mecze i wyniki, dopisuje drugą rundę (te same pary, zamienieni gospodarze) po ostatniej kolejce.
+                </span>
+              </label>
 
               <div style={{ marginBottom: 10, display: "flex", flexDirection: "column", gap: 10 }}>
                 {dateRows.map((row) => (
@@ -2057,7 +2080,7 @@ export default function VolleyballLeagueApp() {
                       )}
                     </div>
                   )}
-                  {matches.length > 0 && (
+                  {matches.length > 0 && !appendMode && (
                     <div style={{ fontSize: 13, color: "var(--rust)", marginBottom: 8 }}>
                       Uwaga: to zastąpi obecny terminarz ({matches.length} meczów) — wpisane wyniki zostaną utracone.
                     </div>
