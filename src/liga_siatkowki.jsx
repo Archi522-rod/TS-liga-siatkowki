@@ -957,7 +957,7 @@ export default function VolleyballLeagueApp() {
       const sets = [...(m.sets || [])];
       while (sets.length <= setIndex) sets.push({ home: "", away: "" });
       sets[setIndex] = { ...sets[setIndex], [side]: clean };
-      return { ...m, sets };
+      return { ...m, sets, postponed: false };
     });
     if (next.some((m) => m.bracket)) next = advanceBracket(next, currentSeasonObj?.setsToWin || 3, currentSeasonObj?.pointsPerSet || 25);
     saveMatches(next);
@@ -1449,6 +1449,21 @@ export default function VolleyballLeagueApp() {
                 </button>
               </div>
             )}
+            {(() => {
+              const pending = matches.filter((m) => m.postponed && !matchOutcome(m, currentSeasonObj?.setsToWin || 3, currentSeasonObj?.pointsPerSet || 25).played);
+              if (pending.length === 0) return null;
+              return (
+                <div style={{ background: "#F6E4DE", border: "1px solid var(--rust)", borderLeft: "4px solid var(--rust)", borderRadius: "var(--radius-sm)", padding: "10px 14px", marginBottom: 18 }}>
+                  <div style={{ fontWeight: 700, fontSize: 14, color: "var(--rust)", marginBottom: 6 }}>Przełożone mecze ({pending.length})</div>
+                  {pending.map((m) => (
+                    <div key={m.id} style={{ fontSize: 13, padding: "3px 0" }}>
+                      <strong>{sideLabel(m, "home")} vs {sideLabel(m, "away")}</strong>
+                      <span style={{ color: "var(--grey)" }}> · {roundLabel(m.round)} · {m.date ? `nowy termin: ${formatDate(m.date)}${m.time ? ` ${m.time}` : ""}${m.venue ? `, ${m.venue}` : ""}` : "termin do ustalenia"}</span>
+                    </div>
+                  ))}
+                </div>
+              );
+            })()}
             {matches.length === 0 ? (
               <EmptyState icon={CalendarDays} text="Brak zaplanowanych meczów. Dodaj mecze w panelu Admin." />
             ) : (
@@ -1469,8 +1484,9 @@ export default function VolleyballLeagueApp() {
                       <div key={m.id} className="vb-match-card">
                         <div className="vb-match-info">
                           {m.playoff && <span style={{ fontSize: 12, fontWeight: 700, color: "var(--oak-dark)", whiteSpace: "nowrap" }}>{m.playoff.title}</span>}
+                          {m.postponed && !o.played && <span style={{ fontSize: 11, fontWeight: 700, color: "#fff", background: "var(--rust)", borderRadius: 6, padding: "2px 7px", whiteSpace: "nowrap" }}>PRZEŁOŻONY</span>}
                           <span className="vb-match-date">
-                            {m.date ? formatDate(m.date) : ""}{m.time ? ` · ${m.time}` : ""}{m.venue ? ` · ${m.venue}` : ""}
+                            {m.date ? formatDate(m.date) : (m.postponed ? "termin do ustalenia" : "")}{m.time ? ` · ${m.time}` : ""}{m.venue ? ` · ${m.venue}` : ""}
                           </span>
                           <span className="vb-match-teams">
                             <span style={{ fontWeight: o.winner === "home" ? 700 : 400, color: m.homeId ? undefined : "var(--grey)" }}>{sideLabel(m, "home")}</span>
@@ -1508,10 +1524,10 @@ export default function VolleyballLeagueApp() {
                                   </span>
                                 )}
                               </span>
-                              <span style={{ fontSize: 11, color: "var(--grey)", fontStyle: "italic" }}>w trakcie</span>
+                              <span style={{ fontSize: 11, color: "var(--grey)", fontStyle: "italic" }}>{m.postponed ? "przełożony" : "w trakcie"}</span>
                             </span>
                           ) : (
-                            <span style={{ fontSize: 12, color: "var(--grey)", fontStyle: "italic" }}>do rozegrania</span>
+                            <span style={{ fontSize: 12, color: m.postponed ? "var(--rust)" : "var(--grey)", fontStyle: "italic" }}>{m.postponed ? "przełożony" : "do rozegrania"}</span>
                           )}
                           <button onClick={() => setPrintMatchId(m.id)} title="Drukuj protokół meczowy" style={{ background: "none", border: "1px solid #C9C2B3", borderRadius: 8, cursor: "pointer", color: "var(--navy)", display: "flex", alignItems: "center", gap: 4, fontSize: 11, padding: "3px 7px" }}>
                             <Printer size={13} /> Protokół
@@ -1815,6 +1831,10 @@ export default function VolleyballLeagueApp() {
                                 <option value={m.venue}>{m.venue} (usunięta)</option>
                               )}
                             </select>
+                            <label style={{ display: "flex", alignItems: "center", gap: 4, fontSize: 12, cursor: "pointer", color: m.postponed ? "var(--rust)" : "var(--navy)", fontWeight: m.postponed ? 700 : 400 }}>
+                              <input type="checkbox" checked={Boolean(m.postponed)} onChange={(e) => updateMatchField(m.id, "postponed", e.target.checked)} />
+                              Przełożony
+                            </label>
                           </div>
                           {bracketLike ? (
                             <div style={{ display: "flex", gap: 6, alignItems: "center" }}>
@@ -1896,7 +1916,7 @@ export default function VolleyballLeagueApp() {
                               <Check size={14} /> {o.homeSets}:{o.awaySets}
                             </span>
                           ) : (
-                            <span style={{ fontSize: 12, color: "var(--grey)" }}>w trakcie</span>
+                            <span style={{ fontSize: 12, color: m.postponed ? "var(--rust)" : "var(--grey)", fontWeight: m.postponed ? 700 : 400 }}>{m.postponed ? "przełożony" : "w trakcie"}</span>
                           )}
                           <button onClick={() => setPrintMatchId(m.id)} title="Drukuj protokół meczowy" style={{ background: "none", border: "1px solid #C9C2B3", borderRadius: 8, cursor: "pointer", color: "var(--navy)", display: "flex", alignItems: "center", gap: 4, fontSize: 12, padding: "4px 8px" }}>
                             <Printer size={14} /> Protokół
