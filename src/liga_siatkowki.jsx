@@ -1245,7 +1245,7 @@ export default function VolleyballLeagueApp() {
     if (m.playoff) return playoffRefLabel(m.playoff[side]);
     return "Wolny los / TBA";
   };
-  const activeRound = rounds.find((r) => matches.some((m) => m.round === r && !matchOutcome(m, currentSeasonObj?.setsToWin || 3, currentSeasonObj?.pointsPerSet || 25).played));
+  const activeRound = rounds.find((r) => matches.some((m) => m.round === r && !m.postponed && !matchOutcome(m, currentSeasonObj?.setsToWin || 3, currentSeasonObj?.pointsPerSet || 25).played));
 
   if (loading) {
     return (
