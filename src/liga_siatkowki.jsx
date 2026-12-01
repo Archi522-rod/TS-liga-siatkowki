@@ -177,6 +177,66 @@ const FONT_STYLE = `
 }
 `;
 
+// ===== Play-off po rundzie ligowej (półfinały + faza finałowa) =====
+// Mecze play-off są zwykłymi meczami z dodatkowym polem `playoff`, które opisuje,
+// SKĄD ma się wziąć każda z drużyn:
+//   { type: "table", pos: 1 }          – miejsce w tabeli po wszystkich kolejkach ligowych
+//   { type: "winner", of: "SF1" }      – zwycięzca meczu o slocie SF1
+//   { type: "loser",  of: "SF1" }      – przegrany meczu o slocie SF1
+// Funkcja resolvePlayoffs() wylicza z tego homeId/awayId po każdej zmianie wyników.
+const PLAYOFF_ROUNDS = ["Półfinały", "Faza finałowa"];
+const PLAYOFF_SLOT_NAMES = { SF1: "półfinału 1", SF2: "półfinału 2" };
+const PLAYOFF_TEMPLATE = [
+  { slot: "SF1", title: "Półfinał 1", round: "Półfinały", stage: 1, hall: 0, time: "18:30", day: "sf",
+    home: { type: "table", pos: 1 }, away: { type: "table", pos: 4 } },
+  { slot: "SF2", title: "Półfinał 2", round: "Półfinały", stage: 1, hall: 1, time: "18:30", day: "sf",
+    home: { type: "table", pos: 2 }, away: { type: "table", pos: 3 } },
+  { slot: "P5", title: "Mecz o V miejsce", round: "Faza finałowa", stage: 2, hall: 1, time: "17:30", day: "fin", optional: true,
+    home: { type: "table", pos: 5 }, away: { type: "table", pos: 6 } },
+  { slot: "P3", title: "Mecz o III miejsce", round: "Faza finałowa", stage: 2, hall: 0, time: "17:30", day: "fin",
+    home: { type: "loser", of: "SF1" }, away: { type: "loser", of: "SF2" } },
+  { slot: "P1", title: "Mecz o I miejsce", round: "Faza finałowa", stage: 2, hall: 0, time: "19:00", day: "fin",
+    home: { type: "winner", of: "SF1" }, away: { type: "winner", of: "SF2" } },
+];
+
+function playoffRefLabel(ref) {
+  if (!ref) return "—";
+  if (ref.type === "table") return `${ref.pos}. zespół tabeli`;
+  const name = PLAYOFF_SLOT_NAMES[ref.of] || ref.of;
+  return ref.type === "winner" ? `Zwycięzca ${name}` : `Przegrany ${name}`;
+}
+
+function resolvePlayoffs(allMatches, teams, setsToWin, pointsPerSet) {
+  if (!allMatches.some((m) => m.playoff)) return allMatches;
+  const regular = allMatches.filter((m) => !m.playoff && !m.bracket);
+  // Pary z tabeli ustalamy dopiero, gdy rozegrano WSZYSTKIE mecze ligowe
+  const leagueDone = regular.length > 0 && regular.every((m) => matchOutcome(m, setsToWin, pointsPerSet).played);
+  const table = leagueDone ? computeStandings(teams, regular).map((r) => r.id) : [];
+  const resolved = {};
+  const pick = (ref) => {
+    if (!ref) return "";
+    if (ref.type === "table") return table[ref.pos - 1] || "";
+    const src = resolved[ref.of];
+    if (!src || !src.homeId || !src.awayId) return "";
+    const o = matchOutcome(src, setsToWin, pointsPerSet);
+    if (!o.played || !o.winner) return "";
+    const homeWon = o.winner === "home";
+    const winnerId = homeWon ? src.homeId : src.awayId;
+    const loserId = homeWon ? src.awayId : src.homeId;
+    return ref.type === "winner" ? winnerId : loserId;
+  };
+  allMatches
+    .filter((m) => m.playoff)
+    .slice()
+    .sort((a, b) => (a.playoff.stage || 1) - (b.playoff.stage || 1))
+    .forEach((m) => {
+      const homeId = pick(m.playoff.home);
+      const awayId = pick(m.playoff.away);
+      resolved[m.playoff.slot] = m.homeId === homeId && m.awayId === awayId ? m : { ...m, homeId, awayId };
+    });
+  return allMatches.map((m) => (m.playoff ? resolved[m.playoff.slot] : m));
+}
+
 // Wspólny hak: mierzy dostępny rozmiar kontenera (szerokość + to, co zostało
 // do dołu ekranu) i wylicza skalę potrzebną, żeby treść o wymiarach
 // contentWidth x contentHeight zmieściła się bez przewijania. Checkbox
@@ -529,6 +589,11 @@ export default function VolleyballLeagueApp() {
   const [genPreview, setGenPreview] = useState(null);
   const [genError, setGenError] = useState("");
   const [printMatchId, setPrintMatchId] = useState(null);
+  const [poRows, setPoRows] = useState(() => PLAYOFF_TEMPLATE.map((t) => ({
+    slot: t.slot, enabled: true, date: t.day === "sf" ? "2027-02-05" : "2027-02-12", time: t.time, venue: "",
+  })));
+  const [poError, setPoError] = useState("");
+  const [confirmPlayoffReplace, setConfirmPlayoffReplace] = useState(false);
   const [posterOpen, setPosterOpen] = useState(false);
   const [stats, setStats] = useState(null);
   const [statsError, setStatsError] = useState("");
@@ -763,11 +828,14 @@ export default function VolleyballLeagueApp() {
     try { await storage.set(teamsKey(selectedSeasonId), JSON.stringify(next)); } catch (e) { setStorageError(true); }
   }, [selectedSeasonId]);
 
-  const saveMatches = useCallback(async (next) => {
+  const saveMatches = useCallback(async (rawNext) => {
+    // Każda zmiana (wynik, usunięcie, nowe mecze) przelicza uczestników meczów play-off
+    const season = seasons.find((s) => s.id === selectedSeasonId);
+    const next = resolvePlayoffs(rawNext, teams, season?.setsToWin || 3, season?.pointsPerSet || 25);
     setMatches(next);
     if (!selectedSeasonId) return;
     try { await storage.set(matchesKey(selectedSeasonId), JSON.stringify(next)); } catch (e) { setStorageError(true); }
-  }, [selectedSeasonId]);
+  }, [selectedSeasonId, seasons, teams]);
 
   const saveVenues = useCallback(async (next) => {
     setVenues(next);
@@ -979,10 +1047,10 @@ export default function VolleyballLeagueApp() {
     let rounds;
     if (appendMode) {
       // Rewanż: te same pary co w istniejących kolejkach, ale z zamienionymi gospodarzami
-      const existingRounds = [...new Set(matches.filter((m) => !m.bracket).map((m) => m.round))].sort((a, b) => Number(a) - Number(b));
+      const existingRounds = [...new Set(matches.filter((m) => !m.bracket && !m.playoff).map((m) => m.round))].sort((a, b) => Number(a) - Number(b));
       if (existingRounds.length === 0) { setGenError("Brak istniejących kolejek, do których można dodać rewanże."); return; }
       rounds = existingRounds.map((r) =>
-        matches.filter((m) => m.round === r && !m.bracket).map((m) => ({ home: m.awayId, away: m.homeId }))
+        matches.filter((m) => m.round === r && !m.bracket && !m.playoff).map((m) => ({ home: m.awayId, away: m.homeId }))
       );
     } else {
       rounds = generateRoundRobin(teamIds, roundMode === "double");
@@ -1005,13 +1073,44 @@ export default function VolleyballLeagueApp() {
       id: uid(), round: String(m.round), date: m.date, time: m.time, venue: m.venue, homeId: m.home, awayId: m.away, sets: [],
     }));
     if (appendMode) {
-      const offset = Math.max(0, ...matches.filter((m) => !m.bracket).map((m) => Number(m.round) || 0));
+      const offset = Math.max(0, ...matches.filter((m) => !m.bracket && !m.playoff).map((m) => Number(m.round) || 0));
       const shifted = generated.map((m) => ({ ...m, round: String(Number(m.round) + offset) }));
       saveMatches([...matches, ...shifted]);
     } else {
       saveMatches(generated);
     }
     setGenPreview(null);
+  }
+
+  function updatePoRow(slot, field, value) {
+    setPoRows((rows) => rows.map((r) => (r.slot === slot ? { ...r, [field]: value } : r)));
+  }
+
+  function poVenueFor(row, tpl) {
+    return row.venue || venues[tpl.hall]?.name || venues[0]?.name || "";
+  }
+
+  function handleGeneratePlayoff() {
+    setPoError("");
+    setConfirmPlayoffReplace(false);
+    const active = PLAYOFF_TEMPLATE.filter((t) => poRows.find((r) => r.slot === t.slot)?.enabled);
+    if (!matches.some((m) => !m.playoff && !m.bracket)) { setPoError("Najpierw wygeneruj kolejki ligowe — play-off bierze pary z tabeli."); return; }
+    if (teams.length < 4) { setPoError("Do półfinałów potrzebujesz co najmniej 4 drużyn."); return; }
+    if (active.some((t) => t.slot === "P5") && teams.length < 6) { setPoError("Mecz o V miejsce wymaga co najmniej 6 drużyn — odznacz go."); return; }
+    const generated = active.map((t) => {
+      const r = poRows.find((x) => x.slot === t.slot);
+      return {
+        id: uid(), round: t.round, date: r.date, time: r.time, venue: poVenueFor(r, t),
+        homeId: "", awayId: "", sets: [],
+        playoff: { slot: t.slot, title: t.title, stage: t.stage, home: t.home, away: t.away },
+      };
+    });
+    saveMatches([...matches.filter((m) => !m.playoff), ...generated]);
+  }
+
+  function removePlayoff() {
+    saveMatches(matches.filter((m) => !m.playoff));
+    setConfirmPlayoffReplace(false);
   }
 
   async function handleBootstrapAccount() {
@@ -1118,7 +1217,7 @@ export default function VolleyballLeagueApp() {
   const currentSeasonObj = seasons.find((s) => s.id === selectedSeasonId) || null;
   const isTournament = currentSeasonObj?.type === "turniej";
   const isBrazylijski = currentSeasonObj?.type === "brazylijski";
-  const standings = computeStandings(teams, matches);
+  const standings = computeStandings(teams, matches.filter((m) => !m.playoff));
   const venueConflicts = findVenueConflicts(matches);
   const rounds = [...new Set(matches.map((m) => m.round))].sort((a, b) => {
     if (isTournament) return 0; // kolejność drabinki = kolejność generowania rund
@@ -1130,8 +1229,22 @@ export default function VolleyballLeagueApp() {
       };
       return rank(a) - rank(b);
     }
-    return Number(a) - Number(b);
+    const rank = (r) => {
+      const n = Number(r);
+      if (!Number.isNaN(n)) return n;
+      const i = PLAYOFF_ROUNDS.indexOf(r);
+      return 10000 + (i === -1 ? 99 : i); // play-off zawsze po kolejkach ligowych
+    };
+    return rank(a) - rank(b);
   });
+  const isBracketStyle = isTournament || isBrazylijski;
+  const roundLabel = (r) => (isBracketStyle || Number.isNaN(Number(r)) ? r : `Kolejka ${r}`);
+  const sideLabel = (m, side) => {
+    const id = side === "home" ? m.homeId : m.awayId;
+    if (id) return teamName(id);
+    if (m.playoff) return playoffRefLabel(m.playoff[side]);
+    return "Wolny los / TBA";
+  };
   const activeRound = rounds.find((r) => matches.some((m) => m.round === r && !matchOutcome(m, currentSeasonObj?.setsToWin || 3, currentSeasonObj?.pointsPerSet || 25).played));
 
   if (loading) {
@@ -1325,7 +1438,7 @@ export default function VolleyballLeagueApp() {
                   >
                     <option value="all">Wszystkie</option>
                     {rounds.map((r) => (
-                      <option key={r} value={r}>{(isTournament || isBrazylijski) ? r : `Kolejka ${r}`}{r === activeRound ? " (bieżąca)" : ""}</option>
+                      <option key={r} value={r}>{roundLabel(r)}{r === activeRound ? " (bieżąca)" : ""}</option>
                     ))}
                   </select>
                 </div>
@@ -1344,7 +1457,7 @@ export default function VolleyballLeagueApp() {
                 .map((round) => (
                 <div key={round} style={{ marginBottom: 22 }}>
                   <div className="vb-display" style={{ fontSize: 18, color: "var(--oak)", marginBottom: 8 }}>
-                    {(isTournament || isBrazylijski) ? round : `KOLEJKA ${round}`}
+                    {roundLabel(round)}
                   </div>
                   {matches
                     .filter((m) => m.round === round)
@@ -1355,13 +1468,14 @@ export default function VolleyballLeagueApp() {
                     return (
                       <div key={m.id} className="vb-match-card">
                         <div className="vb-match-info">
+                          {m.playoff && <span style={{ fontSize: 12, fontWeight: 700, color: "var(--oak-dark)", whiteSpace: "nowrap" }}>{m.playoff.title}</span>}
                           <span className="vb-match-date">
                             {m.date ? formatDate(m.date) : ""}{m.time ? ` · ${m.time}` : ""}{m.venue ? ` · ${m.venue}` : ""}
                           </span>
                           <span className="vb-match-teams">
-                            <span style={{ fontWeight: o.winner === "home" ? 700 : 400 }}>{m.homeId ? teamName(m.homeId) : "Wolny los / TBA"}</span>
+                            <span style={{ fontWeight: o.winner === "home" ? 700 : 400, color: m.homeId ? undefined : "var(--grey)" }}>{sideLabel(m, "home")}</span>
                             <span style={{ color: "var(--grey)" }}>vs</span>
-                            <span style={{ fontWeight: o.winner === "away" ? 700 : 400 }}>{m.awayId ? teamName(m.awayId) : "Wolny los / TBA"}</span>
+                            <span style={{ fontWeight: o.winner === "away" ? 700 : 400, color: m.awayId ? undefined : "var(--grey)" }}>{sideLabel(m, "away")}</span>
                           </span>
                         </div>
                         <div className="vb-match-actions">
@@ -1659,7 +1773,7 @@ export default function VolleyballLeagueApp() {
                 <div style={{ fontSize: 13, color: "var(--grey)" }}>Brak meczów.</div>
               ) : (
                 rounds.map((round) => (
-                  <Section key={round} title={(isTournament || isBrazylijski) ? round : `Kolejka ${round}`} defaultOpen={round === activeRound} compact>
+                  <Section key={round} title={roundLabel(round)} defaultOpen={round === activeRound} compact>
                     {matches
                       .filter((m) => m.round === round)
                       .slice()
@@ -1670,6 +1784,7 @@ export default function VolleyballLeagueApp() {
                     const maxSets = setsToWin * 2 - 1;
                     const o = matchOutcome(m, setsToWin, pointsPerSet);
                     const hasConflict = Boolean(venueConflicts[m.id]);
+                    const bracketLike = isBracketStyle || Boolean(m.playoff);
                     const sets = [...(m.sets || [])];
                     while (sets.length < maxSets) sets.push({ home: "", away: "" });
                     return (
@@ -1679,8 +1794,8 @@ export default function VolleyballLeagueApp() {
                       }}>
                         <div style={{ minWidth: "min(260px, 100%)", flex: "1 1 260px", display: "flex", flexDirection: "column", gap: 6 }}>
                           <div style={{ display: "flex", gap: 6, alignItems: "center", flexWrap: "wrap" }}>
-                            {(isTournament || isBrazylijski) ? (
-                              <span style={{ fontSize: 11, color: "var(--grey)" }}>{m.round}</span>
+                            {bracketLike ? (
+                              <span style={{ fontSize: 11, color: "var(--grey)" }}>{m.playoff ? m.playoff.title : m.round}</span>
                             ) : (
                               <>
                                 <span style={{ fontSize: 11, color: "var(--grey)" }}>Kolejka</span>
@@ -1701,11 +1816,11 @@ export default function VolleyballLeagueApp() {
                               )}
                             </select>
                           </div>
-                          {(isTournament || isBrazylijski) ? (
+                          {bracketLike ? (
                             <div style={{ display: "flex", gap: 6, alignItems: "center" }}>
-                              <span style={{ fontWeight: 600, fontSize: 13 }}>{m.homeId ? teamName(m.homeId) : "Wolny los / TBA"}</span>
+                              <span style={{ fontWeight: 600, fontSize: 13 }}>{sideLabel(m, "home")}</span>
                               <span style={{ color: "var(--grey)", fontSize: 12 }}>vs</span>
-                              <span style={{ fontWeight: 600, fontSize: 13 }}>{m.awayId ? teamName(m.awayId) : "Wolny los / TBA"}</span>
+                              <span style={{ fontWeight: 600, fontSize: 13 }}>{sideLabel(m, "away")}</span>
                             </div>
                           ) : (
                             <div style={{ display: "flex", gap: 6, alignItems: "center" }}>
@@ -1720,7 +1835,7 @@ export default function VolleyballLeagueApp() {
                               </select>
                             </div>
                           )}
-                          {!isTournament && !isBrazylijski && m.homeId === m.awayId && (
+                          {!isTournament && !isBrazylijski && !m.playoff && m.homeId === m.awayId && (
                             <div style={{ fontSize: 11, color: "var(--rust)" }}>Wybierz dwie różne drużyny.</div>
                           )}
                           {hasConflict && (
@@ -1729,9 +1844,11 @@ export default function VolleyballLeagueApp() {
                             </div>
                           )}
                         </div>
-                        {(isTournament || isBrazylijski) && (!m.homeId || !m.awayId) ? (
+                        {bracketLike && (!m.homeId || !m.awayId) ? (
                           <div style={{ fontSize: 12, color: "var(--grey)", fontStyle: "italic", minWidth: 140 }}>
-                            {isBrazylijski
+                            {m.playoff
+                              ? "Oczekuje na ustalenie uczestników"
+                              : isBrazylijski
                               ? "Oczekuje na wynik poprzedniego meczu"
                               : (!m.homeId && !m.awayId ? "Oczekuje na wyniki poprzedniej rundy" : "Wolny los — awans automatyczny")}
                           </div>
@@ -1766,8 +1883,8 @@ export default function VolleyballLeagueApp() {
                           </div>
                         )}
                         <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
-                          {(isTournament || isBrazylijski) && (!m.homeId || !m.awayId) ? (
-                            !isBrazylijski && (m.homeId || m.awayId) ? (
+                          {bracketLike && (!m.homeId || !m.awayId) ? (
+                            !isBrazylijski && !m.playoff && (m.homeId || m.awayId) ? (
                               <span style={{ display: "flex", alignItems: "center", gap: 4, color: "var(--oak)", fontSize: 12 }}>
                                 <Check size={14} /> wolny los
                               </span>
@@ -2097,6 +2214,87 @@ export default function VolleyballLeagueApp() {
               )}
             </Section>
             )}
+
+            {/* Play-off (tylko liga) */}
+            {!isTournament && !isBrazylijski && (() => {
+              const regular = matches.filter((m) => !m.playoff && !m.bracket);
+              const playedCount = regular.filter((m) => matchOutcome(m, currentSeasonObj?.setsToWin || 3, currentSeasonObj?.pointsPerSet || 25).played).length;
+              const hasPlayoff = matches.some((m) => m.playoff);
+              return (
+                <Section title="Faza play-off (półfinały i mecze o miejsca)" defaultOpen>
+                  <div style={{ fontSize: 13, color: "var(--grey)", marginBottom: 12 }}>
+                    Dodaje półfinały i mecze o miejsca, które <strong>uzupełniają się same</strong>: półfinały biorą pary z tabeli
+                    (1. z 4., 2. z 3.) po rozegraniu wszystkich meczów ligowych, a mecze o I i III miejsce — zwycięzców
+                    i przegranych półfinałów, gdy tylko wpiszesz ich wyniki. Datę, godzinę i halę każdego meczu możesz
+                    potem zmienić w „Terminarz i wyniki”.
+                  </div>
+                  <div style={{ fontSize: 12, marginBottom: 12, padding: "6px 10px", background: "#F5F0E4", border: "1px solid #E2DBC9", borderRadius: 8 }}>
+                    Mecze ligowe rozegrane: <strong>{playedCount} / {regular.length}</strong>
+                    {regular.length > 0 && playedCount < regular.length && " — półfinały uzupełnią się po rozegraniu ostatniego."}
+                    {regular.length > 0 && playedCount === regular.length && hasPlayoff && " — pary półfinałowe są już ustalone."}
+                  </div>
+                  <div style={{ display: "flex", flexDirection: "column", gap: 8, marginBottom: 12 }}>
+                    {PLAYOFF_TEMPLATE.map((t) => {
+                      const r = poRows.find((x) => x.slot === t.slot);
+                      if (!r) return null;
+                      return (
+                        <div key={t.slot} style={{ background: "#fff", border: "1px solid #DFD8C8", borderRadius: 8, padding: "8px 10px", opacity: r.enabled ? 1 : 0.55 }}>
+                          <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap", marginBottom: 6 }}>
+                            {t.optional && (
+                              <input type="checkbox" checked={r.enabled} onChange={(e) => updatePoRow(t.slot, "enabled", e.target.checked)} />
+                            )}
+                            <span style={{ fontWeight: 700, fontSize: 13 }}>{t.title}</span>
+                            <span style={{ fontSize: 12, color: "var(--grey)" }}>
+                              {playoffRefLabel(t.home)} vs {playoffRefLabel(t.away)}
+                            </span>
+                          </div>
+                          <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
+                            <input className="vb-input" type="date" style={{ width: 150, padding: "3px 6px" }} value={r.date}
+                              onChange={(e) => updatePoRow(t.slot, "date", e.target.value)} />
+                            <input className="vb-input" type="time" style={{ width: 95, padding: "3px 6px" }} value={r.time}
+                              onChange={(e) => updatePoRow(t.slot, "time", e.target.value)} />
+                            <select className="vb-input" style={{ width: 130, padding: "3px 6px" }} value={poVenueFor(r, t)}
+                              onChange={(e) => updatePoRow(t.slot, "venue", e.target.value)}>
+                              {venues.length === 0 && <option value="">Brak hal</option>}
+                              {venues.map((v) => <option key={v.id} value={v.name}>{v.name}</option>)}
+                            </select>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                  {poError && <div style={{ color: "var(--rust)", fontSize: 13, marginBottom: 8 }}>{poError}</div>}
+                  {hasPlayoff && (
+                    <div style={{ fontSize: 13, color: "var(--rust)", marginBottom: 8 }}>
+                      Uwaga: obecne mecze play-off zostaną zastąpione — wpisane w nich wyniki zostaną utracone.
+                    </div>
+                  )}
+                  <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+                    {hasPlayoff && !confirmPlayoffReplace ? (
+                      <button className="vb-btn" style={{ background: "var(--navy)", color: "#fff", display: "flex", alignItems: "center", gap: 6 }}
+                        onClick={() => setConfirmPlayoffReplace(true)}>
+                        <Wand2 size={15} /> Wygeneruj play-off ponownie
+                      </button>
+                    ) : (
+                      <button className="vb-btn" style={{ background: hasPlayoff ? "var(--rust)" : "var(--navy)", color: "#fff", display: "flex", alignItems: "center", gap: 6 }}
+                        onClick={handleGeneratePlayoff}>
+                        <Wand2 size={15} /> {hasPlayoff ? "Tak, zastąp play-off" : "Wygeneruj play-off"}
+                      </button>
+                    )}
+                    {hasPlayoff && confirmPlayoffReplace && (
+                      <button className="vb-btn" style={{ background: "none", border: "1px solid #C9C2B3", color: "var(--navy)" }} onClick={() => setConfirmPlayoffReplace(false)}>
+                        Anuluj
+                      </button>
+                    )}
+                    {hasPlayoff && !confirmPlayoffReplace && (
+                      <button className="vb-btn" style={{ background: "none", border: "1px solid #C9C2B3", color: "var(--rust)" }} onClick={removePlayoff}>
+                        Usuń play-off
+                      </button>
+                    )}
+                  </div>
+                </Section>
+              );
+            })()}
 
             {/* Bracket generator (tylko turniej jednodniowy) */}
             {isTournament && (
@@ -2530,7 +2728,7 @@ function SchedulePoster({ matches, teams, rounds, seasonName, isBracketStyle, on
                     display: "flex", alignItems: "center", gap: 10, marginBottom: 8,
                     borderBottom: "2px solid var(--oak)", paddingBottom: 4,
                   }}>
-                    <span className="vb-display" style={{ fontSize: 20, color: "var(--navy)" }}>{isBracketStyle ? round : `KOLEJKA ${round}`}</span>
+                    <span className="vb-display" style={{ fontSize: 20, color: "var(--navy)" }}>{isBracketStyle || Number.isNaN(Number(round)) ? round : `KOLEJKA ${round}`}</span>
                   </div>
                   {roundMatches.map((m) => (
                     <div key={m.id} style={{
@@ -2540,9 +2738,9 @@ function SchedulePoster({ matches, teams, rounds, seasonName, isBracketStyle, on
                       <span style={{ fontSize: 12, color: "var(--grey)", minWidth: 170 }}>
                         {m.date ? formatDate(m.date) : "termin TBA"}{m.time ? ` · ${m.time}` : ""}{m.venue ? ` · ${m.venue}` : ""}
                       </span>
-                      <span style={{ flex: 1, textAlign: "right", fontWeight: 600, fontSize: 14 }}>{teamName(m.homeId)}</span>
+                      <span style={{ flex: 1, textAlign: "right", fontWeight: 600, fontSize: 14 }}>{m.homeId ? teamName(m.homeId) : (m.playoff ? playoffRefLabel(m.playoff.home) : "—")}</span>
                       <span className="vb-display" style={{ color: "var(--oak)", fontSize: 16, padding: "0 4px" }}>vs</span>
-                      <span style={{ flex: 1, fontWeight: 600, fontSize: 14 }}>{teamName(m.awayId)}</span>
+                      <span style={{ flex: 1, fontWeight: 600, fontSize: 14 }}>{m.awayId ? teamName(m.awayId) : (m.playoff ? playoffRefLabel(m.playoff.away) : "—")}</span>
                     </div>
                   ))}
                 </div>
@@ -2603,7 +2801,7 @@ function MatchProtocol({ match, teams, seasonName, setsToWin = 3, pointsPerSet =
         <table className="vb-protocol-table" style={{ marginBottom: 18 }}>
           <tbody>
             <tr>
-              <td style={{ fontWeight: 600, width: "25%", textAlign: "left" }}>Kolejka</td>
+              <td style={{ fontWeight: 600, width: "25%", textAlign: "left" }}>{Number.isNaN(Number(match.round)) ? "Faza" : "Kolejka"}</td>
               <td style={{ textAlign: "left" }}>{match.round || "—"}</td>
               <td style={{ fontWeight: 600, width: "25%", textAlign: "left" }}>Data / godzina</td>
               <td style={{ textAlign: "left" }}>{formatDate(match.date) || "—"}{match.time ? `, ${match.time}` : ""}</td>
